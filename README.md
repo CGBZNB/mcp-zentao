@@ -22,14 +22,54 @@
 > （全部操作历史与评论）和 `users` 字段（用户名 → 中文真名映射）。
 > 上游仅取 `data.task` / `data.bug`，丢失了这两部分数据，本 fork 将其透出。
 >
-> ### 构建
+> ### 安装方式
+>
+> 本仓库**已提交编译产物 `dist/`**，因此无需本地 build 即可直接使用。
+>
+> **方式一：从 git 直接安装（推荐）**
 >
 > ```bash
+> npm install github:CGBZNB/mcp-zentao
+> ```
+>
+> 国内网络需走代理（GitHub 不可直连）：
+>
+> ```bash
+> npm install github:CGBZNB/mcp-zentao \
+>   --https-proxy=http://127.0.0.1:7890 --proxy=http://127.0.0.1:7890
+> ```
+>
+> 安装后包位于 `node_modules/@maxenlin/mcp-zentao-11-3/`（包名沿用上游的 scoped 名，
+> 便于日后合并上游更新），MCP 客户端指向其中的 `dist/index.js`。
+>
+> **方式二：克隆后本地构建**
+>
+> ```bash
+> git clone https://github.com/CGBZNB/mcp-zentao.git
+> cd mcp-zentao
 > npm install
 > npm run build
 > ```
 >
-> 改源码后必须重新 build，MCP 客户端指向 `dist/index.js`。
+> **MCP 客户端配置示例**
+>
+> ```json
+> {
+>   "mcpServers": {
+>     "zentao-11-6": {
+>       "command": "node",
+>       "args": ["<仓库或 node_modules 路径>/dist/index.js"],
+>       "env": {
+>         "ZENTAO_URL": "http://your-zentao-host/zentao/www",
+>         "ZENTAO_USERNAME": "your-username",
+>         "ZENTAO_PASSWORD": "your-password"
+>       }
+>     }
+>   }
+> }
+> ```
+>
+> 若自行改源码，改完必须重新 `npm run build`，客户端指向的始终是 `dist/index.js`。
 >
 > ---
 
