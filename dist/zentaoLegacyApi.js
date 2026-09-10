@@ -242,15 +242,26 @@ export class ZentaoLegacyAPI {
     async getTaskDetail(taskId) {
         const data = await this.request(`/task-view-${taskId}.json`);
         const task = data.task;
+        const actions = this.parseActions(data.actions, data.users || {});
         return {
             id: parseInt(task.id),
             name: task.name,
             status: task.status,
             pri: parseInt(task.pri),
             deadline: task.deadline,
-            desc: task.desc || '',
+            desc: this.stripHtml(task.desc || ''),
             story: task.story || undefined,
             product: task.product || undefined,
+            openedBy: task.openedBy || undefined,
+            openedDate: task.openedDate || undefined,
+            assignedTo: task.assignedTo || undefined,
+            assignedToRealName: task.assignedToRealName || undefined,
+            estimate: task.estimate !== undefined ? parseFloat(task.estimate) : undefined,
+            consumed: task.consumed !== undefined ? parseFloat(task.consumed) : undefined,
+            left: task.left !== undefined ? parseFloat(task.left) : undefined,
+            finishedBy: task.finishedBy || undefined,
+            finishedDate: task.finishedDate || undefined,
+            comments: actions.filter(a => a.comment && a.comment.trim()),
         };
     }
     /**
@@ -350,17 +361,98 @@ export class ZentaoLegacyAPI {
         const data = await this.request(`/bug-view-${bugId}.json`);
         const bug = data.bug;
         const product = data.product;
+        const actions = this.parseActions(data.actions, data.users || {});
         return {
             id: parseInt(bug.id),
             title: bug.title,
             status: bug.status,
             severity: parseInt(bug.severity),
-            steps: bug.steps || '',
+            steps: this.stripHtml(bug.steps || ''),
             openedDate: bug.openedDate,
             story: bug.story || undefined,
             product: bug.product || undefined,
-            productName: product?.name || undefined,
+            productName: product?.name || data.productName || undefined,
+            openedBy: bug.openedBy || undefined,
+            assignedTo: bug.assignedTo || undefined,
+            resolution: bug.resolution || undefined,
+            resolvedBy: bug.resolvedBy || undefined,
+            resolvedDate: bug.resolvedDate || undefined,
+            comments: actions.filter(a => a.comment && a.comment.trim()),
         };
+    }
+    /**
+     * 清洗禅道富文本为纯文本
+     * 禅道 comment/desc 常含 HTML 标签与转义实体
+     */
+    stripHtml(input) {
+        if (!input)
+            return '';
+        return String(input)
+            .replace(/<br\s*\/?>/gi, '\n')
+            .replace(/<\/p>/gi, '\n')
+            .replace(/<[^>]+>/g, '')
+            .replace(/&nbsp;/gi, ' ')
+            .replace(/&lt;/gi, '<')
+            .replace(/&gt;/gi, '>')
+            .replace(/&quot;/gi, '"')
+            .replace(/&#039;/gi, "'")
+            .replace(/&amp;/gi, '&')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+    }
+    /**
+     * 解析 view 接口顶层 actions 字段为标准化记录
+     * @param rawActions 禅道返回的 actions（对象或数组）
+     * @param users 用户名 -> 真实姓名 映射
+     */
+    parseActions(rawActions, users = {}) {
+        const list = Array.isArray(rawActions)
+            ? rawActions
+            : Object.values(rawActions || {});
+        const actionLabels = {
+            opened: '创建', commented: '备注', edited: '编辑', assigned: '指派',
+            finished: '完成', closed: '关闭', started: '开始', resolved: '解决',
+            activated: '激活', deleted: '删除', canceled: '取消', confirmed: '确认',
+            reviewed: '评审', created: '创建', changed: '变更', blocked: '阻塞',
+        };
+        return list.map((a) => ({
+            id: parseInt(a.id) || 0,
+            objectType: a.objectType || '',
+            objectID: parseInt(a.objectID) || 0,
+            actor: a.actor || '',
+            actorName: users[a.actor] || a.actor || '',
+            action: a.action || '',
+            actionLabel: actionLabels[a.action] || a.action || '',
+            date: a.date || '',
+            comment: this.stripHtml(a.comment || ''),
+            extra: this.stripHtml(a.extra || ''),
+            history: Array.isArray(a.history) ? a.history : [],
+        }));
+    }
+    /**
+     * 获取任务的备注/操作历史
+     * 禅道 task-view 接口顶层 actions 字段包含全部操作记录与备注
+     * @param taskId 任务ID
+     * @param onlyComments 仅返回有备注内容的记录（默认 true）
+     */
+    async getTaskActions(taskId, onlyComments = true) {
+        const data = await this.request(`/task-view-${taskId}.json`);
+        const actions = this.parseActions(data.actions, data.users || {});
+        const filtered = onlyComments ? actions.filter(a => a.comment && a.comment.trim()) : actions;
+        // 按时间正序排列，最早的在前
+        return filtered.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    }
+    /**
+     * 获取Bug的备注/操作历史
+     * 禅道 bug-view 接口顶层 actions 字段包含全部操作记录与备注
+     * @param bugId Bug ID
+     * @param onlyComments 仅返回有备注内容的记录（默认 true）
+     */
+    async getBugActions(bugId, onlyComments = true) {
+        const data = await this.request(`/bug-view-${bugId}.json`);
+        const actions = this.parseActions(data.actions, data.users || {});
+        const filtered = onlyComments ? actions.filter(a => a.comment && a.comment.trim()) : actions;
+        return filtered.sort((a, b) => String(a.date).localeCompare(String(b.date)));
     }
     /**
      * 更新任务

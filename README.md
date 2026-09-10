@@ -1,5 +1,38 @@
 # @maxenlin/mcp-zentao-11-3
 
+> ## 🔧 本仓库为个人 Fork
+>
+> 基于上游 [MaxenLin/mcp-zentao-11-3](https://github.com/MaxenLin/mcp-zentao-11-3) 修改，
+> **主要新增：任务 / Bug 的备注（评论）读取能力**。
+>
+> ### 相比上游的改动
+>
+> | 改动 | 说明 |
+> |---|---|
+> | 新增 `getTaskComments` | 获取任务备注与操作历史，支持 json / markdown 输出 |
+> | 新增 `getBugComments` | 获取 Bug 备注与操作历史，支持 json / markdown 输出 |
+> | 增强 `getTaskDetail` | 补全字段并附带 `comments`（备注列表） |
+> | 增强 `getBugDetail` | 补全字段并附带 `comments`（备注列表） |
+>
+> 工具总数由 48 增至 50。
+>
+> ### 技术要点
+>
+> 禅道 `task-view-{id}.json` / `bug-view-{id}.json` 的**顶层**返回包含 `actions` 字段
+> （全部操作历史与评论）和 `users` 字段（用户名 → 中文真名映射）。
+> 上游仅取 `data.task` / `data.bug`，丢失了这两部分数据，本 fork 将其透出。
+>
+> ### 构建
+>
+> ```bash
+> npm install
+> npm run build
+> ```
+>
+> 改源码后必须重新 build，MCP 客户端指向 `dist/index.js`。
+>
+> ---
+
 禅道 11.3 Legacy 版 MCP 服务器，支持所有兼容 MCP 协议的 IDE 和工具（如 Cursor IDE、Claude Desktop、Continue 等），只支持旧版 Session API。
 
 ## ✨ 特性

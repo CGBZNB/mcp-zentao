@@ -2,7 +2,7 @@
  * 禅道旧版API (11.x版本)
  * 使用Session认证方式
  */
-import { Bug, BugStatus, Task, Story, StoryStatus, TestCase, TestCaseStatus, TestResult, TestTask, CreateTestCaseRequest, TestRunRequest, Product, TaskUpdate, BugResolution } from './types.js';
+import { Bug, BugStatus, Task, Story, StoryStatus, TestCase, TestCaseStatus, TestResult, TestTask, CreateTestCaseRequest, TestRunRequest, Product, TaskUpdate, BugResolution, ActionRecord } from './types.js';
 import { ZentaoConfig } from './config.js';
 export declare class ZentaoLegacyAPI {
     private config;
@@ -70,6 +70,31 @@ export declare class ZentaoLegacyAPI {
      * 获取Bug详情
      */
     getBugDetail(bugId: number): Promise<Bug>;
+    /**
+     * 清洗禅道富文本为纯文本
+     * 禅道 comment/desc 常含 HTML 标签与转义实体
+     */
+    private stripHtml;
+    /**
+     * 解析 view 接口顶层 actions 字段为标准化记录
+     * @param rawActions 禅道返回的 actions（对象或数组）
+     * @param users 用户名 -> 真实姓名 映射
+     */
+    private parseActions;
+    /**
+     * 获取任务的备注/操作历史
+     * 禅道 task-view 接口顶层 actions 字段包含全部操作记录与备注
+     * @param taskId 任务ID
+     * @param onlyComments 仅返回有备注内容的记录（默认 true）
+     */
+    getTaskActions(taskId: number, onlyComments?: boolean): Promise<ActionRecord[]>;
+    /**
+     * 获取Bug的备注/操作历史
+     * 禅道 bug-view 接口顶层 actions 字段包含全部操作记录与备注
+     * @param bugId Bug ID
+     * @param onlyComments 仅返回有备注内容的记录（默认 true）
+     */
+    getBugActions(bugId: number, onlyComments?: boolean): Promise<ActionRecord[]>;
     /**
      * 更新任务
      */

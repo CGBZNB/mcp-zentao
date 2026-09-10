@@ -467,6 +467,80 @@ server.tool("getTaskDetail", {
         throw createError(ErrorCode.API_ERROR, `获取任务 ${taskId} 详情失败: ${error instanceof Error ? error.message : String(error)}`, undefined, error);
     }
 });
+// Add getTaskComments tool —— 获取任务备注/沟通记录
+server.tool("getTaskComments", "获取指定任务的备注与操作历史记录（谁在什么时候说了什么）。数据来自禅道 task-view 接口的 actions 字段，包含所有评论/备注，并自动将用户名映射为中文真实姓名。", {
+    taskId: z.number().describe("任务ID"),
+    includeAll: z.boolean().optional().default(false).describe("是否包含全部操作历史（创建/指派/编辑等），默认 false 只返回有备注内容的记录"),
+    format: z.enum(['json', 'markdown']).optional().default('markdown').describe("输出格式：json(结构化) 或 markdown(可读文本)"),
+}, async ({ taskId, includeAll, format }) => {
+    await ensureInitialized();
+    try {
+        const comments = await zentaoApi.getTaskActions(taskId, !includeAll);
+        if (format === 'json') {
+            return {
+                content: [{ type: "text", text: JSON.stringify({ taskId, count: comments.length, comments }, null, 2) }]
+            };
+        }
+        if (comments.length === 0) {
+            return { content: [{ type: "text", text: `任务 ${taskId} 没有备注记录。` }] };
+        }
+        const md = [
+            `# 任务 ${taskId} 备注记录（共 ${comments.length} 条）`,
+            '',
+            ...comments.map((c, i) => [
+                `## ${i + 1}. ${c.actorName} · ${c.date}`,
+                `- 操作: ${c.actionLabel}`,
+                c.comment ? `- 备注: ${c.comment}` : '',
+                c.extra ? `- 附注: ${c.extra}` : '',
+                '',
+            ].filter(Boolean).join('\n')),
+        ].join('\n');
+        return { content: [{ type: "text", text: md }] };
+    }
+    catch (error) {
+        if (error instanceof ZentaoError) {
+            throw error;
+        }
+        throw createError(ErrorCode.API_ERROR, `获取任务 ${taskId} 备注失败: ${error instanceof Error ? error.message : String(error)}`, undefined, error);
+    }
+});
+// Add getBugComments tool —— 获取Bug备注/沟通记录
+server.tool("getBugComments", "获取指定Bug的备注与操作历史记录（谁在什么时候说了什么）。数据来自禅道 bug-view 接口的 actions 字段，包含所有评论/备注，并自动将用户名映射为中文真实姓名。", {
+    bugId: z.number().describe("Bug ID"),
+    includeAll: z.boolean().optional().default(false).describe("是否包含全部操作历史（创建/指派/解决等），默认 false 只返回有备注内容的记录"),
+    format: z.enum(['json', 'markdown']).optional().default('markdown').describe("输出格式：json(结构化) 或 markdown(可读文本)"),
+}, async ({ bugId, includeAll, format }) => {
+    await ensureInitialized();
+    try {
+        const comments = await zentaoApi.getBugActions(bugId, !includeAll);
+        if (format === 'json') {
+            return {
+                content: [{ type: "text", text: JSON.stringify({ bugId, count: comments.length, comments }, null, 2) }]
+            };
+        }
+        if (comments.length === 0) {
+            return { content: [{ type: "text", text: `Bug ${bugId} 没有备注记录。` }] };
+        }
+        const md = [
+            `# Bug ${bugId} 备注记录（共 ${comments.length} 条）`,
+            '',
+            ...comments.map((c, i) => [
+                `## ${i + 1}. ${c.actorName} · ${c.date}`,
+                `- 操作: ${c.actionLabel}`,
+                c.comment ? `- 备注: ${c.comment}` : '',
+                c.extra ? `- 附注: ${c.extra}` : '',
+                '',
+            ].filter(Boolean).join('\n')),
+        ].join('\n');
+        return { content: [{ type: "text", text: md }] };
+    }
+    catch (error) {
+        if (error instanceof ZentaoError) {
+            throw error;
+        }
+        throw createError(ErrorCode.API_ERROR, `获取Bug ${bugId} 备注失败: ${error instanceof Error ? error.message : String(error)}`, undefined, error);
+    }
+});
 // Add getProducts tool
 server.tool("getProducts", {}, async () => {
     await ensureInitialized();

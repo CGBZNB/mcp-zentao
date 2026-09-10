@@ -4,3 +4,7 @@ node_modules/
 .env
 .env.local
 
+# 本地验证脚本（含本地环境依赖，不入库）
+verify-*.mjs
+test-*.mjs
+

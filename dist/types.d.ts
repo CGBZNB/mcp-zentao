@@ -7,6 +7,17 @@ export interface Task {
     desc?: string;
     story?: number | string;
     product?: number | string;
+    openedBy?: string;
+    openedDate?: string;
+    assignedTo?: string;
+    assignedToRealName?: string;
+    estimate?: number;
+    consumed?: number;
+    left?: number;
+    finishedBy?: string;
+    finishedDate?: string;
+    /** 备注/操作历史（评论类记录） */
+    comments?: ActionRecord[];
 }
 export interface Bug {
     id: number;
@@ -18,6 +29,13 @@ export interface Bug {
     story?: number | string;
     product?: number | string;
     productName?: string;
+    openedBy?: string;
+    assignedTo?: string;
+    resolution?: string;
+    resolvedBy?: string;
+    resolvedDate?: string;
+    /** 备注/操作历史（评论类记录） */
+    comments?: ActionRecord[];
 }
 export interface Product {
     id: number;
@@ -44,6 +62,27 @@ export interface Story {
     closedBy?: string;
     closedDate?: string;
     closedReason?: string;
+}
+/**
+ * 禅道操作历史/备注记录（view 接口顶层 actions 字段）
+ */
+export interface ActionRecord {
+    id: number;
+    objectType: string;
+    objectID: number;
+    actor: string;
+    actorName?: string;
+    action: string;
+    actionLabel?: string;
+    date: string;
+    comment: string;
+    extra?: string;
+    history?: Array<{
+        field: string;
+        old: string;
+        new: string;
+        diff: string;
+    }>;
 }
 export interface TaskUpdate {
     consumed?: number;
