@@ -3,9 +3,12 @@
  * 使用Session认证方式
  */
 import axios from 'axios';
+import { detectImageMime } from './utils/imageDownloader.js';
 export class ZentaoLegacyAPI {
     constructor(config) {
         this.sessionId = null;
+        this.sessionCreatedAt = 0;
+        this.loginLock = null;
         this.config = config;
         // 禅道11.x使用的是传统的URL格式，不是RESTful API
         this.client = axios.create({
@@ -17,17 +20,16 @@ export class ZentaoLegacyAPI {
         });
     }
     /**
-     * 获取SessionID
+     * 获取一个全新的 SessionID（无缓存）
      */
-    async getSessionId() {
-        if (this.sessionId)
-            return this.sessionId;
+    async fetchSessionId() {
         try {
             const response = await this.client.get('/api-getSessionID.json');
             if (response.data.status === 'success') {
-                const data = JSON.parse(response.data.data);
-                this.sessionId = data.sessionID;
-                return this.sessionId;
+                const data = typeof response.data.data === 'string'
+                    ? JSON.parse(response.data.data)
+                    : response.data.data;
+                return data.sessionID;
             }
             throw new Error(`获取SessionID失败: ${JSON.stringify(response.data)}`);
         }
@@ -42,21 +44,23 @@ export class ZentaoLegacyAPI {
         }
     }
     /**
-     * 登录
+     * 登录（纯临时会话）
+     * 关键：不传 keepLogin[]，避免覆盖 PC 端「保持登录」的长期凭据
      */
-    async login() {
-        const sid = await this.getSessionId();
+    async doLogin() {
+        const sid = await this.fetchSessionId();
         try {
             const params = new URLSearchParams();
             params.append('account', this.config.username);
             params.append('password', this.config.password);
-            params.append('keepLogin[]', 'on');
             params.append('referer', `${this.config.url}/my/`);
             const response = await this.client.post(`/user-login.json?zentaosid=${sid}`, params);
-            if (response.data.status === 'success') {
-                return;
+            if (response.data.status !== 'success') {
+                throw new Error(`登录失败: ${JSON.stringify(response.data)}`);
             }
-            throw new Error(`登录失败: ${JSON.stringify(response.data)}`);
+            this.sessionId = sid;
+            this.sessionCreatedAt = Date.now();
+            return sid;
         }
         catch (error) {
             if (axios.isAxiosError(error)) {
@@ -68,57 +72,70 @@ export class ZentaoLegacyAPI {
             throw error;
         }
     }
-    /**
-     * 确保已登录
-     */
-    async ensureLoggedIn() {
-        if (!this.sessionId) {
-            await this.login();
-        }
-        return this.sessionId;
+    isSessionStale() {
+        return !this.sessionId ||
+            (Date.now() - this.sessionCreatedAt) >= ZentaoLegacyAPI.SESSION_MAX_AGE;
     }
     /**
-     * 强制重新登录（清除sessionId后重新登录）
+     * 确保已登录；并发调用共享同一个登录 Promise，避免互相把 sessionId 换掉
+     */
+    async ensureLoggedIn() {
+        if (!this.isSessionStale())
+            return this.sessionId;
+        if (!this.loginLock) {
+            this.loginLock = this.doLogin().finally(() => {
+                this.loginLock = null;
+            });
+        }
+        return this.loginLock;
+    }
+    /**
+     * 强制重新登录
      */
     async forceReLogin() {
         this.sessionId = null;
-        await this.login();
-        if (!this.sessionId) {
-            throw new Error('重新登录失败：未能获取sessionId');
+        this.sessionCreatedAt = 0;
+        if (!this.loginLock) {
+            this.loginLock = this.doLogin().finally(() => {
+                this.loginLock = null;
+            });
         }
-        return this.sessionId;
+        return this.loginLock;
     }
     /**
-     * 检测响应是否为会话过期（重定向到登录页面）
+     * 检测响应是否为会话过期
+     * 只有整段响应是「跳转登录页的 HTML/脚本」才判定，
+     * 避免需求正文里含 <script> 时被误判为过期
      */
     isSessionExpired(responseData) {
-        if (typeof responseData === 'string') {
-            // 检测HTML重定向到登录页面
-            return responseData.includes('user-login') ||
-                responseData.includes('self.location') ||
-                responseData.includes('<script>');
-        }
-        return false;
+        if (typeof responseData !== 'string')
+            return false;
+        const compact = responseData.replace(/\s+/g, '');
+        if (!/^<(?:!doctypehtml|html|script)/i.test(compact))
+            return false;
+        return /self\.location|location\.href|window\.location/i.test(compact) &&
+            /user-login|m=user|f=login/i.test(compact);
     }
     /**
      * 发起请求（带自动重试）
      */
-    async request(url, params, retried = false) {
+    async request(url, params, reloginCount = 0) {
         const sid = await this.ensureLoggedIn();
         try {
             const fullUrl = `${url}?zentaosid=${sid}`;
             const response = await this.client.get(fullUrl, { params });
-            // 检测会话过期
             if (this.isSessionExpired(response.data)) {
-                if (!retried) {
-                    console.log('检测到会话过期，正在重新登录...');
+                if (reloginCount < ZentaoLegacyAPI.MAX_RELOGIN) {
+                    console.log(`检测到会话过期，正在重新登录（第 ${reloginCount + 1} 次）...`);
                     await this.forceReLogin();
-                    return this.request(url, params, true);
+                    return this.request(url, params, reloginCount + 1);
                 }
-                throw new Error('会话已过期，重新登录后仍然失败');
+                throw new Error('会话已过期，多次重新登录后仍然失败');
             }
             if (response.data.status === 'success') {
-                return JSON.parse(response.data.data);
+                return typeof response.data.data === 'string'
+                    ? JSON.parse(response.data.data)
+                    : response.data.data;
             }
             throw new Error(`请求失败: ${JSON.stringify(response.data)}`);
         }
@@ -137,7 +154,7 @@ export class ZentaoLegacyAPI {
     /**
      * POST请求（带自动重试）
      */
-    async postRequest(url, data, retried = false) {
+    async postRequest(url, data, reloginCount = 0) {
         const sid = await this.ensureLoggedIn();
         try {
             const fullUrl = `${url}?zentaosid=${sid}`;
@@ -148,17 +165,20 @@ export class ZentaoLegacyAPI {
                 });
             }
             const response = await this.client.post(fullUrl, params);
-            // 检测会话过期
             if (this.isSessionExpired(response.data)) {
-                if (!retried) {
-                    console.log('检测到会话过期，正在重新登录...');
+                if (reloginCount < ZentaoLegacyAPI.MAX_RELOGIN) {
+                    console.log(`检测到会话过期，正在重新登录（第 ${reloginCount + 1} 次）...`);
                     await this.forceReLogin();
-                    return this.postRequest(url, data, true);
+                    return this.postRequest(url, data, reloginCount + 1);
                 }
-                throw new Error('会话已过期，重新登录后仍然失败');
+                throw new Error('会话已过期，多次重新登录后仍然失败');
             }
             if (response.data.status === 'success') {
-                return response.data.data ? JSON.parse(response.data.data) : response.data;
+                return response.data.data
+                    ? (typeof response.data.data === 'string'
+                        ? JSON.parse(response.data.data)
+                        : response.data.data)
+                    : response.data;
             }
             throw new Error(`请求失败: ${JSON.stringify(response.data)}`);
         }
@@ -362,7 +382,7 @@ export class ZentaoLegacyAPI {
         const bug = data.bug;
         const product = data.product;
         const actions = this.parseActions(data.actions, data.users || {});
-        return {
+        const detail = {
             id: parseInt(bug.id),
             title: bug.title,
             status: bug.status,
@@ -379,6 +399,9 @@ export class ZentaoLegacyAPI {
             resolvedDate: bug.resolvedDate || undefined,
             comments: actions.filter(a => a.comment && a.comment.trim()),
         };
+        // 保留原始富文本，供上层提取图片/附件；非枚举，避免被 spread/JSON.stringify 带进工具输出
+        Object.defineProperty(detail, 'rawSteps', { value: bug.steps || '', enumerable: false });
+        return detail;
     }
     /**
      * 清洗禅道富文本为纯文本
@@ -415,19 +438,24 @@ export class ZentaoLegacyAPI {
             activated: '激活', deleted: '删除', canceled: '取消', confirmed: '确认',
             reviewed: '评审', created: '创建', changed: '变更', blocked: '阻塞',
         };
-        return list.map((a) => ({
-            id: parseInt(a.id) || 0,
-            objectType: a.objectType || '',
-            objectID: parseInt(a.objectID) || 0,
-            actor: a.actor || '',
-            actorName: users[a.actor] || a.actor || '',
-            action: a.action || '',
-            actionLabel: actionLabels[a.action] || a.action || '',
-            date: a.date || '',
-            comment: this.stripHtml(a.comment || ''),
-            extra: this.stripHtml(a.extra || ''),
-            history: Array.isArray(a.history) ? a.history : [],
-        }));
+        return list.map((a) => {
+            const action = {
+                id: parseInt(a.id) || 0,
+                objectType: a.objectType || '',
+                objectID: parseInt(a.objectID) || 0,
+                actor: a.actor || '',
+                actorName: users[a.actor] || a.actor || '',
+                action: a.action || '',
+                actionLabel: actionLabels[a.action] || a.action || '',
+                date: a.date || '',
+                comment: this.stripHtml(a.comment || ''),
+                extra: this.stripHtml(a.extra || ''),
+                history: Array.isArray(a.history) ? a.history : [],
+            };
+            // 保留备注原始 HTML（非枚举），供提取备注中的图片
+            Object.defineProperty(action, 'rawComment', { value: a.comment || '', enumerable: false });
+            return action;
+        });
     }
     /**
      * 获取任务的备注/操作历史
@@ -649,29 +677,63 @@ export class ZentaoLegacyAPI {
         };
     }
     /**
-     * 下载需求中的图片文件
+     * 根据图片 src 构造候选下载地址
+     * 禅道 11.x 的 src 可能自带部署前缀（如 /zentao/www/file-read-1.png），
+     * 而 ZENTAO_URL 也可能带部署路径（如 http://host/zentao/www），不能简单字符串拼接。
+     */
+    buildImageCandidates(imageUrl) {
+        const base = String(this.config.url || '').replace(/\/+$/, '');
+        let origin;
+        let protocol = 'http:';
+        try {
+            const parsed = new URL(base);
+            origin = parsed.origin;
+            protocol = parsed.protocol;
+        }
+        catch {
+            origin = base;
+        }
+        if (/^https?:\/\//i.test(imageUrl)) {
+            return [imageUrl];
+        }
+        if (imageUrl.startsWith('//')) {
+            return [`${protocol}${imageUrl}`];
+        }
+        if (imageUrl.startsWith('/')) {
+            // 绝对路径：优先按站点根解析（src 已含部署前缀），再兜底按 ZENTAO_URL 目录解析
+            return Array.from(new Set([`${origin}${imageUrl}`, `${base}${imageUrl}`]));
+        }
+        // 相对路径：相对于 ZENTAO_URL 所在目录
+        return [`${base}/${imageUrl.replace(/^\.\//, '')}`];
+    }
+    /**
+     * 下载需求/Bug 中的图片文件
+     * 带 URL 候选回退 + 内容校验：非图片（如 HTML 错误页）直接抛错，不返回假图片
      */
     async downloadStoryImage(imageUrl) {
         const sid = await this.ensureLoggedIn();
-        // 构建完整的图片URL
-        let fullImageUrl;
-        if (imageUrl.startsWith('/zentao/')) {
-            // 移除重复的 /zentao 前缀
-            const cleanUrl = imageUrl.replace('/zentao/', '/');
-            fullImageUrl = `${this.config.url}${cleanUrl}`;
+        const candidates = this.buildImageCandidates(imageUrl);
+        let lastError;
+        for (const fullImageUrl of candidates) {
+            try {
+                const response = await this.client.get(fullImageUrl, {
+                    params: { zentaosid: sid },
+                    responseType: 'arraybuffer',
+                    timeout: 30000
+                });
+                const buf = Buffer.from(response.data);
+                const mimeType = detectImageMime(buf);
+                if (!mimeType) {
+                    const head = buf.subarray(0, 120).toString('utf8').replace(/\s+/g, ' ');
+                    throw new Error(`图片下载失败：返回内容不是有效图片（url=${fullImageUrl}, size=${buf.length}, head=${JSON.stringify(head)}）`);
+                }
+                return buf;
+            }
+            catch (error) {
+                lastError = error;
+            }
         }
-        else if (imageUrl.startsWith('/')) {
-            fullImageUrl = `${this.config.url}${imageUrl}`;
-        }
-        else {
-            fullImageUrl = imageUrl;
-        }
-        const response = await this.client.get(fullImageUrl, {
-            params: { zentaosid: sid },
-            responseType: 'arraybuffer',
-            timeout: 30000
-        });
-        return Buffer.from(response.data);
+        throw lastError || new Error(`图片下载失败：无法构造下载地址（src=${imageUrl}）`);
     }
     /**
      * 提取需求描述中的所有图片URL
@@ -1243,3 +1305,7 @@ export class ZentaoLegacyAPI {
         }
     }
 }
+/** 超过该时长主动续期，避免撞上禅道默认 24 分钟会话过期 */
+ZentaoLegacyAPI.SESSION_MAX_AGE = 15 * 60 * 1000;
+/** 会话失效时最多重新登录次数 */
+ZentaoLegacyAPI.MAX_RELOGIN = 2;

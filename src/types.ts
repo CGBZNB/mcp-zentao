@@ -28,6 +28,8 @@ export interface Bug {
     status: string;
     severity: number;
     steps?: string;
+    /** 原始富文本（非枚举属性，不参与序列化），用于提取图片/附件 */
+    rawSteps?: string;
     openedDate?: string;
     story?: number | string;
     product?: number | string;
@@ -82,6 +84,8 @@ export interface ActionRecord {
     actionLabel?: string;
     date: string;
     comment: string;
+    /** 备注原始 HTML（非枚举属性，不参与序列化），用于提取备注图片 */
+    rawComment?: string;
     extra?: string;
     history?: Array<{ field: string; old: string; new: string; diff: string }>;
 }

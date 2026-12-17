@@ -8,25 +8,35 @@ export declare class ZentaoLegacyAPI {
     private config;
     private client;
     private sessionId;
+    private sessionCreatedAt;
+    private loginLock;
+    /** 超过该时长主动续期，避免撞上禅道默认 24 分钟会话过期 */
+    private static readonly SESSION_MAX_AGE;
+    /** 会话失效时最多重新登录次数 */
+    private static readonly MAX_RELOGIN;
     constructor(config: ZentaoConfig);
     /**
-     * 获取SessionID
+     * 获取一个全新的 SessionID（无缓存）
      */
-    private getSessionId;
+    private fetchSessionId;
     /**
-     * 登录
+     * 登录（纯临时会话）
+     * 关键：不传 keepLogin[]，避免覆盖 PC 端「保持登录」的长期凭据
      */
-    private login;
+    private doLogin;
+    private isSessionStale;
     /**
-     * 确保已登录
+     * 确保已登录；并发调用共享同一个登录 Promise，避免互相把 sessionId 换掉
      */
     private ensureLoggedIn;
     /**
-     * 强制重新登录（清除sessionId后重新登录）
+     * 强制重新登录
      */
     private forceReLogin;
     /**
-     * 检测响应是否为会话过期（重定向到登录页面）
+     * 检测响应是否为会话过期
+     * 只有整段响应是「跳转登录页的 HTML/脚本」才判定，
+     * 避免需求正文里含 <script> 时被误判为过期
      */
     private isSessionExpired;
     /**
@@ -119,7 +129,14 @@ export declare class ZentaoLegacyAPI {
      */
     getStoryDetail(storyId: number): Promise<Story>;
     /**
-     * 下载需求中的图片文件
+     * 根据图片 src 构造候选下载地址
+     * 禅道 11.x 的 src 可能自带部署前缀（如 /zentao/www/file-read-1.png），
+     * 而 ZENTAO_URL 也可能带部署路径（如 http://host/zentao/www），不能简单字符串拼接。
+     */
+    buildImageCandidates(imageUrl: string): string[];
+    /**
+     * 下载需求/Bug 中的图片文件
+     * 带 URL 候选回退 + 内容校验：非图片（如 HTML 错误页）直接抛错，不返回假图片
      */
     downloadStoryImage(imageUrl: string): Promise<Buffer>;
     /**

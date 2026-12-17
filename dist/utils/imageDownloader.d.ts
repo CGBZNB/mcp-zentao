@@ -12,6 +12,10 @@ export interface DownloadedImage {
     error?: string;
 }
 /**
+ * 通过文件头魔数识别图片 MIME 类型，非图片返回 null
+ */
+export declare function detectImageMime(buffer: Buffer): string | null;
+/**
  * 下载图片列表
  * @param zentaoApi Zentao API 实例
  * @param imageUrls 图片 URL 列表
@@ -19,7 +23,7 @@ export interface DownloadedImage {
  * @param timeoutMs 单张图片超时时间（毫秒），默认 15 秒
  * @returns 下载结果数组
  */
-export declare function downloadImages(zentaoApi: ZentaoLegacyAPI, imageUrls: string[], parallel?: boolean, timeoutMs?: number): Promise<DownloadedImage[]>;
+export declare function downloadImages(zentaoApi: ZentaoLegacyAPI, imageUrls: string[], parallel?: boolean, timeoutMs?: number, concurrency?: number): Promise<DownloadedImage[]>;
 /**
  * 构建 MCP image 内容数组
  * 注意：不包含原始 URL，避免 Cursor 循环读取

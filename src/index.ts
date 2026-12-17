@@ -130,6 +130,30 @@ async function processAndSaveImages(
 }
 
 /**
+ * 从 Bug 详情对象提取图片 URL（使用原始富文本 rawSteps，避免 steps 被 stripHtml 清洗后丢图）
+ * rawSteps 是非枚举属性，spread / JSON.stringify 不会带出，但可直接访问
+ */
+function extractBugImageUrls(detail: any): string[] {
+    if (!detail) {
+        return [];
+    }
+    const raw: string = detail.rawSteps || detail.steps || '';
+    return raw ? zentaoApi!.extractImageUrls(raw) : [];
+}
+
+/**
+ * 在纯文本 steps 末尾追加已保存图片的 Markdown 引用（steps 已是纯文本，URL 替换不会命中）
+ */
+function appendSavedImagesToSteps(steps: string | undefined, savedImages: SavedImage[]): string {
+    const ok = (savedImages || []).filter(img => img.success && img.relativePath);
+    if (ok.length === 0) {
+        return steps || '';
+    }
+    const refs = ok.map(img => `![](${img.relativePath.replace(/\\/g, '/')})`).join('\n');
+    return (steps ? steps + '\n\n' : '') + refs;
+}
+
+/**
  * 替换内容中的图片URL为本地路径（用于Markdown）
  * @param content 原始内容
  * @param savedImages 已保存的图片信息
@@ -649,9 +673,25 @@ server.tool("getBugComments",
         await ensureInitialized();
         try {
             const comments = await zentaoApi!.getBugActions(bugId, !includeAll);
+            // 备注里的图片同样被 stripHtml 清掉过，这里从原始 HTML(rawComment) 提取并下载
+            const commentImageUrls = Array.from(new Set(comments.flatMap(c => zentaoApi!.extractImageUrls(c.rawComment || ''))));
+            let downloadedImages: any[] = [];
+            let imageStats = { total: 0, success: 0, failed: 0 };
+            if (commentImageUrls.length > 0) {
+                downloadedImages = await downloadImages(zentaoApi!, commentImageUrls, true, 15000);
+                imageStats = {
+                    total: commentImageUrls.length,
+                    success: downloadedImages.filter(img => img.success).length,
+                    failed: downloadedImages.filter(img => !img.success).length
+                };
+            }
+            const imageContent = downloadedImages.length > 0 ? buildImageContent(downloadedImages, 'bug', bugId) : [];
             if (format === 'json') {
                 return {
-                    content: [{ type: "text", text: JSON.stringify({ bugId, count: comments.length, comments }, null, 2) }]
+                    content: [
+                        { type: "text", text: JSON.stringify({ bugId, count: comments.length, comments, images: imageStats }, null, 2) },
+                        ...imageContent
+                    ]
                 };
             }
             if (comments.length === 0) {
@@ -667,8 +707,14 @@ server.tool("getBugComments",
                     c.extra ? `- 附注: ${c.extra}` : '',
                     '',
                 ].filter(Boolean).join('\n')),
+                ...(imageStats.total > 0 ? [`> 备注图片: 共 ${imageStats.total} 张，成功下载 ${imageStats.success} 张${imageStats.failed > 0 ? `，${imageStats.failed} 张失败` : ''}`] : []),
             ].join('\n');
-            return { content: [{ type: "text", text: md }] };
+            return {
+                content: [
+                    { type: "text", text: md },
+                    ...imageContent
+                ]
+            };
         } catch (error) {
             if (error instanceof ZentaoError) {
                 throw error;
@@ -764,10 +810,11 @@ server.tool("getBugDetail",
                 hasFiles: false
             };
 
-            // 提取图片和文件信息
-            if (bug.steps) {
-                result.images = zentaoApi!.extractImageUrls(bug.steps);
-                result.fileIds = zentaoApi!.extractFileIds(bug.steps);
+            // 从原始富文本 rawSteps 提取图片和文件信息（steps 已被 stripHtml 清洗，不能再用来提图）
+            const rawSteps = bug.rawSteps || '';
+            if (rawSteps) {
+                result.images = zentaoApi!.extractImageUrls(rawSteps);
+                result.fileIds = zentaoApi!.extractFileIds(rawSteps);
                 result.hasImages = result.images.length > 0;
                 result.hasFiles = result.fileIds.length > 0;
             }
@@ -1300,10 +1347,11 @@ server.tool("getModuleItems",
                             const detail = await zentaoApi!.getBugDetail(bug.id);
                             return {
                                 ...bug,
-                                steps: detail.steps || bug.steps || ''
+                                steps: detail.steps || bug.steps || '',
+                                imageUrls: extractBugImageUrls(detail)
                             };
                         } catch (error) {
-                            return bug;
+                            return { ...bug, imageUrls: extractBugImageUrls(bug) };
                         }
                     })
                 );
@@ -1311,10 +1359,7 @@ server.tool("getModuleItems",
                 // 收集所有图片 URL
                 const allImageUrls: string[] = [];
                 detailedBugs.forEach(bug => {
-                    if (bug.steps) {
-                        const imageUrls = zentaoApi!.extractImageUrls(bug.steps);
-                        allImageUrls.push(...imageUrls);
-                    }
+                    ((bug as any).imageUrls || []).forEach((url: string) => allImageUrls.push(url));
                 });
                 
                 // 下载并保存所有图片
@@ -1334,8 +1379,8 @@ server.tool("getModuleItems",
                     
                     // 为每个 Bug 添加图片信息
                     detailedBugs.forEach((bug) => {
-                        if (bug.steps) {
-                            const bugImageUrls = zentaoApi!.extractImageUrls(bug.steps);
+                        const bugImageUrls: string[] = (bug as any).imageUrls || [];
+                        if (bug.steps || bugImageUrls.length > 0) {
                             const bugImages = allSavedImages.filter(img => bugImageUrls.includes(img.originalUrl));
                             (bug as any).images = bugImages.map(img => ({
                                 originalUrl: img.originalUrl,
@@ -1344,6 +1389,7 @@ server.tool("getModuleItems",
                                 success: img.success,
                                 error: img.error
                             }));
+                            bug.steps = appendSavedImagesToSteps(bug.steps, bugImages);
                         }
                     });
                 }
@@ -1543,10 +1589,11 @@ server.tool("exportModuleItemsAsMarkdown",
                             const detail = await zentaoApi!.getBugDetail(bug.id);
                             return {
                                 ...bug,
-                                steps: detail.steps || bug.steps || ''
+                                steps: detail.steps || bug.steps || '',
+                                imageUrls: extractBugImageUrls(detail)
                             };
                         } catch (error) {
-                            return bug;
+                            return { ...bug, imageUrls: extractBugImageUrls(bug) };
                         }
                     })
                 );
@@ -1554,10 +1601,7 @@ server.tool("exportModuleItemsAsMarkdown",
                 // 收集所有图片 URL
                 const allImageUrls: string[] = [];
                 detailedBugs.forEach(bug => {
-                    if (bug.steps) {
-                        const imageUrls = zentaoApi!.extractImageUrls(bug.steps);
-                        allImageUrls.push(...imageUrls);
-                    }
+                    ((bug as any).imageUrls || []).forEach((url: string) => allImageUrls.push(url));
                 });
                 
                 // 下载并保存所有图片
@@ -1579,18 +1623,19 @@ server.tool("exportModuleItemsAsMarkdown",
                     // 保存图片到本地
                     allSavedImages = await saveImagesToDisk(downloadedImages, dir, 'bug', parsed.productId);
                     
-                    // 替换每个 Bug steps 中的图片 URL 为本地路径
+                    // 将图片引用追加到每个 Bug 的 steps（steps 已是纯文本，URL 替换不会命中）
                     detailedBugs.forEach((bug) => {
-                        if (bug.steps && allSavedImages.length > 0) {
-                            allSavedImages.forEach((savedImg) => {
-                                if (savedImg.success && bug.steps && bug.steps.includes(savedImg.originalUrl)) {
-                                    const relativePathForMarkdown = savedImg.relativePath.replace(/\\/g, '/');
-                                    bug.steps = bug.steps.replace(
-                                        new RegExp(savedImg.originalUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'),
-                                        relativePathForMarkdown
-                                    );
-                                }
-                            });
+                        if (allSavedImages.length > 0) {
+                            const bugImageUrls: string[] = (bug as any).imageUrls || [];
+                            const bugImages = allSavedImages.filter(img => bugImageUrls.includes(img.originalUrl));
+                            (bug as any).images = bugImages.map(img => ({
+                                originalUrl: img.originalUrl,
+                                localPath: img.localPath,
+                                relativePath: img.relativePath,
+                                success: img.success,
+                                error: img.error
+                            }));
+                            bug.steps = appendSavedImagesToSteps(bug.steps, bugImages);
                         }
                     });
                 }
@@ -1723,13 +1768,16 @@ server.tool("exportItems",
                 } else if (type === 'bug') {
                     const bug = await zentaoApi!.getBugDetail(id);
                     
-                    // 使用公共函数处理图片
-                    allSavedImages = await processAndSaveImages(bug.steps, dir, 'bug', id);
+                    // 使用公共函数处理图片（用原始富文本 rawSteps，steps 已被 stripHtml 清洗）
+                    allSavedImages = await processAndSaveImages(bug.rawSteps || bug.steps, dir, 'bug', id);
                     
                     // 导出文件（Markdown 格式）
                     let markdownContent = formatBugAsMarkdown(bug);
-                    if (bug.steps && allSavedImages.length > 0) {
-                        markdownContent = replaceImageUrlsInContent(markdownContent, allSavedImages);
+                    if (allSavedImages.length > 0) {
+                        const savedRefs = allSavedImages.filter(img => img.success && img.relativePath);
+                        if (savedRefs.length > 0) {
+                            markdownContent += '\n\n## 截图\n\n' + savedRefs.map(img => `![](${img.relativePath.replace(/\\/g, '/')})`).join('\n\n') + '\n';
+                        }
                     }
                     fs.writeFileSync(finalPath, markdownContent, 'utf-8');
                     
@@ -1823,10 +1871,11 @@ server.tool("exportItems",
                                 const detail = await zentaoApi!.getBugDetail(bug.id);
                                 return {
                                     ...bug,
-                                    steps: detail.steps || bug.steps || ''
+                                    steps: detail.steps || bug.steps || '',
+                                    imageUrls: extractBugImageUrls(detail)
                                 };
                             } catch (error) {
-                                return bug;
+                                return { ...bug, imageUrls: extractBugImageUrls(bug) };
                             }
                         })
                     );
@@ -1834,10 +1883,7 @@ server.tool("exportItems",
                     // 收集并下载图片（批量处理）
                     const allImageUrls: string[] = [];
                     detailedBugs.forEach(bug => {
-                        if (bug.steps) {
-                            const imageUrls = zentaoApi!.extractImageUrls(bug.steps);
-                            allImageUrls.push(...imageUrls);
-                        }
+                        ((bug as any).imageUrls || []).forEach((url: string) => allImageUrls.push(url));
                     });
                     
                     if (allImageUrls.length > 0) {
@@ -1847,12 +1893,18 @@ server.tool("exportItems",
                         
                         // 处理图片：为每个Bug分配对应的图片
                         detailedBugs.forEach((bug) => {
-                            if (bug.steps && allSavedImages.length > 0) {
-                                const bugImageUrls = zentaoApi!.extractImageUrls(bug.steps);
+                            if (allSavedImages.length > 0) {
+                                const bugImageUrls: string[] = (bug as any).imageUrls || [];
                                 const bugImages = allSavedImages.filter(img => bugImageUrls.includes(img.originalUrl));
-                                
-                                // Markdown格式：替换URL
-                                bug.steps = replaceImageUrlsInContent(bug.steps, bugImages);
+                                (bug as any).images = bugImages.map(img => ({
+                                    originalUrl: img.originalUrl,
+                                    localPath: img.localPath,
+                                    relativePath: img.relativePath,
+                                    success: img.success,
+                                    error: img.error
+                                }));
+                                // Markdown格式：追加图片引用（steps 已是纯文本，URL 替换不会命中）
+                                bug.steps = appendSavedImagesToSteps(bug.steps, bugImages);
                             }
                         });
                     }
@@ -2487,13 +2539,16 @@ server.tool("exportBug",
             // 使用公共函数准备导出路径
             const { finalPath, dir } = prepareExportPath(exportPath);
             
-            // 使用公共函数处理图片
-            const savedImages = await processAndSaveImages(bug.steps, dir, 'bug', bugId);
+            // 使用公共函数处理图片（用原始富文本 rawSteps，steps 已被 stripHtml 清洗）
+            const savedImages = await processAndSaveImages(bug.rawSteps || bug.steps, dir, 'bug', bugId);
             
             // 导出文件（Markdown 格式）
             let markdownContent = formatBugAsMarkdown(bug);
-            if (bug.steps && savedImages.length > 0) {
-                markdownContent = replaceImageUrlsInContent(markdownContent, savedImages);
+            if (savedImages.length > 0) {
+                const savedRefs = savedImages.filter(img => img.success && img.relativePath);
+                if (savedRefs.length > 0) {
+                    markdownContent += '\n\n## 截图\n\n' + savedRefs.map(img => `![](${img.relativePath.replace(/\\/g, '/')})`).join('\n\n') + '\n';
+                }
             }
             fs.writeFileSync(finalPath, markdownContent, 'utf-8');
             

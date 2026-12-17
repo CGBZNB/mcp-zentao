@@ -5,19 +5,28 @@
 import fs from 'fs';
 import path from 'path';
 /**
- * 检测图片 MIME 类型
+ * 通过文件头魔数识别图片 MIME 类型，非图片返回 null
  */
-function detectMimeType(buffer) {
+export function detectImageMime(buffer) {
+    if (!buffer || buffer.length < 12) {
+        return null;
+    }
+    if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47) {
+        return 'image/png';
+    }
     if (buffer[0] === 0xFF && buffer[1] === 0xD8) {
         return 'image/jpeg';
     }
-    else if (buffer[0] === 0x47 && buffer[1] === 0x49) {
+    if (buffer[0] === 0x47 && buffer[1] === 0x49 && buffer[2] === 0x46) {
         return 'image/gif';
     }
-    else if (buffer[0] === 0x89 && buffer[1] === 0x50) {
-        return 'image/png';
+    if (buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP') {
+        return 'image/webp';
     }
-    return 'image/png'; // 默认
+    if (buffer[0] === 0x42 && buffer[1] === 0x4D) {
+        return 'image/bmp';
+    }
+    return null;
 }
 /**
  * 带超时的图片下载
@@ -27,8 +36,9 @@ function detectMimeType(buffer) {
  * @returns 下载结果
  */
 async function downloadImageWithTimeout(zentaoApi, url, timeoutMs = 15000) {
+    let timerId;
     const timeoutPromise = new Promise((resolve) => {
-        setTimeout(() => {
+        timerId = setTimeout(() => {
             resolve({
                 url,
                 success: false,
@@ -39,8 +49,15 @@ async function downloadImageWithTimeout(zentaoApi, url, timeoutMs = 15000) {
     const downloadPromise = (async () => {
         try {
             const imageBuffer = await zentaoApi.downloadStoryImage(url);
+            const mimeType = detectImageMime(imageBuffer);
+            if (!mimeType) {
+                return {
+                    url,
+                    success: false,
+                    error: '下载内容不是有效图片'
+                };
+            }
             const base64Image = imageBuffer.toString('base64');
-            const mimeType = detectMimeType(imageBuffer);
             return {
                 url,
                 base64: base64Image,
@@ -58,7 +75,14 @@ async function downloadImageWithTimeout(zentaoApi, url, timeoutMs = 15000) {
         }
     })();
     // 使用 Promise.race 实现超时控制
-    return Promise.race([downloadPromise, timeoutPromise]);
+    try {
+        return await Promise.race([downloadPromise, timeoutPromise]);
+    }
+    finally {
+        if (timerId !== undefined) {
+            clearTimeout(timerId);
+        }
+    }
 }
 /**
  * 下载图片列表
@@ -68,27 +92,36 @@ async function downloadImageWithTimeout(zentaoApi, url, timeoutMs = 15000) {
  * @param timeoutMs 单张图片超时时间（毫秒），默认 15 秒
  * @returns 下载结果数组
  */
-export async function downloadImages(zentaoApi, imageUrls, parallel = true, timeoutMs = 15000) {
+export async function downloadImages(zentaoApi, imageUrls, parallel = true, timeoutMs = 15000, concurrency = 4) {
     if (imageUrls.length === 0) {
         return [];
     }
     if (parallel) {
-        // 并行下载，使用 Promise.allSettled 确保即使部分失败也能继续
-        const downloadPromises = imageUrls.map(url => downloadImageWithTimeout(zentaoApi, url, timeoutMs));
-        // 使用 allSettled 而不是 all，这样即使部分图片超时/失败，也能返回已成功的图片
-        const results = await Promise.allSettled(downloadPromises);
-        return results.map((result, index) => {
-            if (result.status === 'fulfilled') {
-                return result.value;
+        // 并发上限控制：禅道 PHP 会话锁会串行化同一 session 的请求，
+        // 无上限并发（如模块批量导出几百张图）会把 Apache worker 打满、全部超时
+        const limit = Math.max(1, Math.min(concurrency || 4, imageUrls.length));
+        const results = new Array(imageUrls.length);
+        let nextIndex = 0;
+        const worker = async () => {
+            while (true) {
+                const index = nextIndex++;
+                if (index >= imageUrls.length) {
+                    return;
+                }
+                try {
+                    results[index] = await downloadImageWithTimeout(zentaoApi, imageUrls[index], timeoutMs);
+                }
+                catch (error) {
+                    results[index] = {
+                        url: imageUrls[index],
+                        success: false,
+                        error: error instanceof Error ? error.message : String(error)
+                    };
+                }
             }
-            else {
-                return {
-                    url: imageUrls[index],
-                    success: false,
-                    error: result.reason instanceof Error ? result.reason.message : String(result.reason)
-                };
-            }
-        });
+        };
+        await Promise.all(Array.from({ length: limit }, () => worker()));
+        return results;
     }
     else {
         // 串行下载（兼容旧逻辑），但添加超时控制
