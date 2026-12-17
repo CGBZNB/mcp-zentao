@@ -806,6 +806,35 @@ server.tool("resolveBug", {
         throw createError(ErrorCode.API_ERROR, `解决 Bug 失败: ${error instanceof Error ? error.message : String(error)}`, undefined, error);
     }
 });
+// Add assignBug tool
+server.tool("assignBug", "指派 Bug 给指定处理人（调用禅道 bug-assignTo 接口，并记录操作备注）。注意：assignedTo 传禅道账号（用户名），不是中文姓名，可从 Bug 详情的 openedBy/assignedTo 字段看到账号格式。", {
+    bugId: z.number().describe("Bug ID"),
+    assignedTo: z.string().min(1).describe("处理人的禅道账号（用户名），例如 chengguanbin"),
+    comment: z.string().optional().describe("指派备注（可选）")
+}, async ({ bugId, assignedTo, comment }) => {
+    await ensureInitialized();
+    try {
+        await zentaoApi.assignBug(bugId, assignedTo, comment);
+        const bug = await zentaoApi.getBugDetail(bugId);
+        // 添加操作完成后的建议
+        const relatedStory = await zentaoApi.getBugRelatedStory(bugId).catch(() => null);
+        const suggestions = suggestNextActionsForBug(bug, relatedStory !== null, bug.status === 'active');
+        let resultText = JSON.stringify(bug, null, 2);
+        if (suggestions.length > 0) {
+            const suggestionsMarkdown = formatSuggestionsAsMarkdown(suggestions);
+            resultText += `\n\n## ✅ 操作完成\n\nBug 已指派给 ${assignedTo}。\n\n${suggestionsMarkdown}`;
+        }
+        return {
+            content: [{ type: "text", text: resultText }]
+        };
+    }
+    catch (error) {
+        if (error instanceof ZentaoError) {
+            throw error;
+        }
+        throw createError(ErrorCode.API_ERROR, `指派 Bug 失败: ${error instanceof Error ? error.message : String(error)}`, undefined, error);
+    }
+});
 // Add getProductStories tool
 server.tool("getProductStories", {
     productId: z.number(),

@@ -118,6 +118,13 @@ export declare class ZentaoLegacyAPI {
      */
     resolveBug(bugId: number, resolution: BugResolution): Promise<void>;
     /**
+     * 指派Bug给指定处理人
+     * @param bugId Bug ID
+     * @param assignedTo 处理人的禅道账号（用户名），不是中文姓名
+     * @param comment 指派备注（可选）
+     */
+    assignBug(bugId: number, assignedTo: string, comment?: string): Promise<void>;
+    /**
      * 获取产品的需求列表（支持分页，自动获取所有需求）
      * @param productId 产品ID
      * @param status 需求状态（可选）
